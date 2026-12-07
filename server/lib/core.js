@@ -18,6 +18,7 @@ const { MIHOMO_RUN, DATA_DIR, CONFIG_PATH, CORE_PID_FILE } = require('../constan
 const { runQuiet } = require('./exec');
 const { writeFileAtomic } = require('./atomic');
 const { probeCore } = require('./mihomo');
+const { readConfig, writeConfig, alignFixedPorts } = require('./config');
 
 const PROCESS_NAME = 'mihomo-run.exe';
 const SAMPLE_TTL_MS = 10000;
@@ -84,8 +85,31 @@ async function getStatus() {
     return { running, memory, pid, processCount: processes.length };
 }
 
+/**
+ * Rewrite the on-disk config when its fixed ports do not match constants.js.
+ * Returns { changes } so the caller can log what was overridden; an unreadable
+ * config is left alone (start() reports the missing file on its own).
+ */
+async function alignConfigPortsOnDisk() {
+    const config = await readConfig();
+    if (!config) return { changes: [] };
+    const { config: aligned, changes } = alignFixedPorts(config);
+    if (!changes.length) return { changes: [] };
+    await writeConfig(aligned);
+    return { changes };
+}
+
 /** Spawn the core unless one is already reachable on the controller. */
 async function start() {
+    // Run first, before the already-running early return: a config.yaml edited
+    // by hand (or carried over from an older release) bypasses writeConfig(),
+    // and when a core is already answering on the controller start() returns
+    // without ever reaching the spawn. Checking here means the file is repaired
+    // on the first start call regardless of ordering.
+    const aligned = await alignConfigPortsOnDisk();
+    if (aligned.changes.length) {
+        console.warn('[core] config port drift corrected before start:', aligned.changes.join('; '));
+    }
     if (await probeCore()) {
         return { started: false, alreadyRunning: true };
     }

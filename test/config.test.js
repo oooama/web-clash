@@ -4,7 +4,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { defaultConfig, DEFAULT_RULES, MODES, normalizeMode, withMode } = require('../server/lib/config');
+const { defaultConfig, DEFAULT_RULES, MODES, normalizeMode, withMode, alignFixedPorts } = require('../server/lib/config');
 const { writeFileAtomic, writeFileQueued, serialized } = require('../server/lib/atomic');
 const { applySubscriptionInfo } = require('../server/lib/meta');
 const { MIXED_PORT, CLASH_API_PORT } = require('../server/constants');
@@ -68,6 +68,73 @@ test('withMode applies a valid mode without mutating the caller', () => {
     // An unknown mode must be rejected rather than written to the file.
     assert.strictEqual(withMode(base, 'proxy'), null);
     assert.strictEqual(withMode(base, ''), null);
+});
+
+test('alignFixedPorts pins a drifted mixed-port and controller', () => {
+    // The real defect: an old default left `mixed-port: 7890` in config.yaml
+    // while constants.js, start.bat and the registry all use 7892. The core
+    // bound 7890, every proxied request was refused, and /api/status still
+    // reported the core as up.
+    const stale = { 'mixed-port': 7890, 'external-controller': '127.0.0.1:9090', mode: 'rule' };
+    const { config, changes } = alignFixedPorts(stale);
+    assert.strictEqual(config['mixed-port'], MIXED_PORT);
+    assert.strictEqual(config['external-controller'], `127.0.0.1:${CLASH_API_PORT}`);
+    assert.strictEqual(changes.length, 1);
+    assert.match(changes[0], /mixed-port 7890 -> 7892/);
+    // The caller's object is never mutated.
+    assert.strictEqual(stale['mixed-port'], 7890);
+});
+
+test('alignFixedPorts reports a wrong controller, not just the mixed port', () => {
+    // probeCore() only ever talks to CLASH_API_PORT, so a config pointing the
+    // controller elsewhere makes a healthy core look stopped.
+    const { config, changes } = alignFixedPorts({ 'mixed-port': MIXED_PORT, 'external-controller': '127.0.0.1:9999' });
+    assert.strictEqual(config['external-controller'], `127.0.0.1:${CLASH_API_PORT}`);
+    assert.strictEqual(changes.length, 1);
+    assert.match(changes[0], /external-controller 127\.0\.0\.1:9999/);
+});
+
+test('alignFixedPorts fills in missing ports', () => {
+    const { config, changes } = alignFixedPorts({ mode: 'rule' });
+    assert.strictEqual(config['mixed-port'], MIXED_PORT);
+    assert.strictEqual(config['external-controller'], `127.0.0.1:${CLASH_API_PORT}`);
+    assert.strictEqual(changes.length, 2);
+    assert.match(changes.join(' '), /\(missing\)/);
+});
+
+test('alignFixedPorts is a no-op for an already-correct config', () => {
+    // Negative control: a correct config must report zero changes, otherwise
+    // every start would log a spurious correction.
+    const good = { 'mixed-port': MIXED_PORT, 'external-controller': `127.0.0.1:${CLASH_API_PORT}`, mode: 'rule' };
+    const { config, changes } = alignFixedPorts(good);
+    assert.deepStrictEqual(changes, []);
+    assert.deepStrictEqual(config, good);
+});
+
+test('alignFixedPorts leaves unrelated settings untouched', () => {
+    const cfg = {
+        'mixed-port': 7890,
+        'external-controller': '127.0.0.1:9090',
+        mode: 'global',
+        'allow-lan': true,
+        ipv6: true,
+        rules: ['MATCH,DIRECT'],
+        dns: { enable: true, nameserver: ['1.1.1.1'] }
+    };
+    const { config } = alignFixedPorts(cfg);
+    assert.strictEqual(config.mode, 'global');
+    assert.strictEqual(config['allow-lan'], true);
+    assert.strictEqual(config.ipv6, true);
+    assert.deepStrictEqual(config.rules, ['MATCH,DIRECT']);
+    assert.deepStrictEqual(config.dns, { enable: true, nameserver: ['1.1.1.1'] });
+});
+
+test('alignFixedPorts tolerates a non-object config', () => {
+    for (const bad of [null, undefined, 'nope', [], 42]) {
+        const { config, changes } = alignFixedPorts(bad);
+        assert.strictEqual(config, bad);
+        assert.deepStrictEqual(changes, []);
+    }
 });
 
 function tmpDir() {

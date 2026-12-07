@@ -85,10 +85,61 @@ async function readConfig() {
     }
 }
 
-/** Atomically persist a config object. */
+/**
+ * Force the fixed-port fields back to the values in constants.js.
+ *
+ * MIXED_PORT and CLASH_API_PORT are the single source of truth: the console
+ * banner, the system-proxy registry value written by start.bat, the settings
+ * page and probeCore() all read those constants directly. A config.yaml that
+ * carries an older port is therefore not merely stale. Observed failure: the
+ * file still said `mixed-port: 7890` from an early default, so the core listened
+ * on 7890 while the console, the registry and start.bat all pointed at 7892 --
+ * every proxied request was refused, yet /api/status reported the core as up.
+ * This used to persist forever because the apply path kept any existing value
+ * (`base['mixed-port'] || MIXED_PORT`).
+ *
+ * A wrong external-controller is the same class of defect: probeCore() talks to
+ * CLASH_API_PORT only, so the console would show a running core as stopped.
+ *
+ * Returns a corrected copy plus a list of human-readable corrections, so the
+ * caller can log that a drifted value was overridden rather than silently
+ * accepted.
+ */
+function alignFixedPorts(config) {
+    if (!config || typeof config !== 'object' || Array.isArray(config)) {
+        return { config, changes: [] };
+    }
+    const next = { ...config };
+    const changes = [];
+
+    if (Number(next['mixed-port']) !== MIXED_PORT) {
+        const was = next['mixed-port'] === undefined ? '(missing)' : next['mixed-port'];
+        changes.push(`mixed-port ${was} -> ${MIXED_PORT}`);
+        next['mixed-port'] = MIXED_PORT;
+    }
+
+    const controller = `127.0.0.1:${CLASH_API_PORT}`;
+    if (next['external-controller'] !== controller) {
+        const was = next['external-controller'] === undefined ? '(missing)' : next['external-controller'];
+        changes.push(`external-controller ${was} -> ${controller}`);
+        next['external-controller'] = controller;
+    }
+
+    return { config: next, changes };
+}
+
+/**
+ * Atomically persist a config object, with the fixed ports pinned first.
+ * Every write path (settings page, mode switch, subscription apply, rules edit)
+ * goes through here, so a drifted port cannot survive a single write.
+ */
 async function writeConfig(config) {
-    await writeFileAtomic(CONFIG_PATH, YAML.stringify(config));
-    return config;
+    const { config: aligned, changes } = alignFixedPorts(config);
+    if (changes.length) {
+        console.warn('[config] port drift corrected:', changes.join('; '));
+    }
+    await writeFileAtomic(CONFIG_PATH, YAML.stringify(aligned));
+    return aligned;
 }
 
 /** Normalise an outbound mode value; null when it is not one of the three. */
@@ -107,4 +158,13 @@ function withMode(config, value) {
     return { ...config, mode };
 }
 
-module.exports = { defaultConfig, DEFAULT_RULES, MODES, normalizeMode, withMode, readConfig, writeConfig };
+module.exports = {
+    defaultConfig,
+    DEFAULT_RULES,
+    MODES,
+    normalizeMode,
+    withMode,
+    alignFixedPorts,
+    readConfig,
+    writeConfig
+};

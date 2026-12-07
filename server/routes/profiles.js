@@ -5,7 +5,7 @@ const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 const YAML = require('yaml');
-const { PROFILES_DIR, MIXED_PORT, CLASH_API_PORT } = require('../constants');
+const { PROFILES_DIR } = require('../constants');
 const { sanitizeProfileName } = require('../lib/paths');
 const { loadMeta, updateMeta, applySubscriptionInfo } = require('../lib/meta');
 const { writeFileAtomic } = require('../lib/atomic');
@@ -156,8 +156,9 @@ router.post('/profiles/:name/apply', async (req, res) => {
         // survive an apply; fall back to the full default shape when there is
         // no usable config yet.
         const base = (await readConfig()) || defaultConfig();
-        base['mixed-port'] = base['mixed-port'] || MIXED_PORT;
-        base['external-controller'] = base['external-controller'] || `127.0.0.1:${CLASH_API_PORT}`;
+        // mixed-port / external-controller are pinned by writeConfig() below.
+        // They used to be kept here with `base[k] || default`, which preserved
+        // a stale port from an older default instead of fixing it.
         base['geodata-mode'] = true;
         base['geodata-loader'] = 'standard';
         base.proxies = profile.proxies || [];
